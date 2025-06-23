@@ -1,0 +1,12 @@
+[package]
+name = "locking-contract"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+soroban-sdk = "0.1.0"
+usdc = "0.1.0"  # Dependencia para manejar USDC
+worldcoin = "0.1.0"  # Dependencia para manejar Worldcoin
+
+[lib]
+crate-type = ["cdylib"]
