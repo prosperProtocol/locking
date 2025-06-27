@@ -1,0 +1,265 @@
+#![no_std]
+use soroban_sdk::token::TokenClient;
+use soroban_sdk::{contract, contracterror, contractimpl, contracttype, panic_with_error};
+use soroban_sdk::{Env, Address};
+use soroban_sdk::{IntoVal, symbol_short};
+
+const ADMIN_KEY: &str = "ADMIN";
+const INDEX_YIELD: &str = "YIELD";
+const INDEX_USDC: &str = "USDC";
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StrategyStatus {
+    Active,
+    Expired,
+    Completed,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Strategy {
+    pub user: Address,
+    pub amount: i128,
+    pub pct: i128,
+    pub token: Address,
+    pub created_at: u64,
+    pub expires_at: u64,
+    pub status: StrategyStatus,
+}
+
+#[contracterror]
+#[derive(Debug, PartialEq, Eq)]
+pub enum YieldError {
+    NotInitialized = 1,
+    AlreadyInitialized = 2,
+    ManagerNotSet = 3,
+    InvalidPercentage = 4,
+    InvalidStatus = 5,
+    NotEnoughBalance = 6,
+    InvalidStrategy = 7,
+    StrategyStillActive = 8,
+}
+
+pub struct YieldDistributorClient<'a> {
+    env: &'a Env,
+    contract_id: &'a Address,
+}
+
+impl<'a> YieldDistributorClient<'a> {
+    pub fn new(env: &'a Env, contract_id: &'a Address) -> Self {
+        Self { env, contract_id }
+    }
+
+    fn set_pct_y(&self, pct: u32, auth_source: &Address) {
+        auth_source.require_auth();
+        self.env.invoke_contract::<()> (
+            self.contract_id,
+            &symbol_short!("set_pct"),
+            (pct,).into_val(self.env),
+        );
+    }
+
+    fn set_token_y(&self, token: &Address, auth_source: &Address) {
+        auth_source.require_auth();
+        self.env.invoke_contract::<()> (
+            self.contract_id,
+            &symbol_short!("set_token"),
+            (token,).into_val(self.env),
+        );
+    }
+
+    fn set_strat_y(&self, user: &Address, amount: &i128, auth_source: &Address) {
+        auth_source.require_auth();
+        self.env.invoke_contract::<()> (
+            self.contract_id,
+            &symbol_short!("set_strat"),
+            (user, amount).into_val(self.env),
+        );
+    }
+
+    fn get_strat_y(&self, user: &Address, auth_source: &Address) -> Result<Strategy, YieldError> {
+        auth_source.require_auth();
+        self.env.invoke_contract::<Result<Strategy, YieldError>>(
+            self.contract_id,
+            &symbol_short!("get_strat"),
+            (user,).into_val(self.env),
+        )
+    }
+
+    fn accrue_y(&self, user: &Address, amount: &i128, auth_source: &Address) {
+        auth_source.require_auth();
+        self.env.invoke_contract::<()> (
+            self.contract_id,
+            &symbol_short!("accrue"),
+            (user, amount).into_val(self.env),
+        );
+    }
+
+    fn get_apy_y(&self, user: &Address, auth_source: &Address) -> i128 {
+        auth_source.require_auth();
+        self.env.invoke_contract::<i128>(
+            self.contract_id,
+            &symbol_short!("get_apy"),
+            (user,).into_val(self.env),
+        )
+    }
+
+    fn set_s_exp_y(&self, user: &Address, auth_source: &Address) {
+        auth_source.require_auth();
+        self.env.invoke_contract::<()> (
+            self.contract_id,
+            &symbol_short!("set_s_exp"),
+            (user,).into_val(self.env),
+        );
+    }
+
+    fn set_s_cmp_y(&self, user: &Address, auth_source: &Address) {
+        auth_source.require_auth();
+        self.env.invoke_contract::<()> (
+            self.contract_id,
+            &symbol_short!("set_s_cmp"),
+            (user,).into_val(self.env),
+        );
+    }
+
+    fn withdraw_y(&self, amount: i128, user: &Address, auth_source: &Address) -> Result<Strategy, YieldError> {
+        auth_source.require_auth();
+        self.env.invoke_contract::<Result<Strategy, YieldError>>(
+            self.contract_id,
+            &symbol_short!("withdraw"),
+            (amount, user).into_val(self.env),
+        )
+    }
+}
+
+#[contract]
+pub struct LockingContract;
+
+#[contractimpl]
+impl LockingContract {
+    pub fn initialize(env: &Env, admin: Address) {
+        if env.storage().instance().has(&ADMIN_KEY) {
+            panic_with_error!(&env, YieldError::AlreadyInitialized);
+        }
+
+        admin.require_auth();
+
+        env.storage().instance().set(&ADMIN_KEY, &admin);
+    }
+
+    fn get_admin(env: &Env) -> Address {
+        let admin: Address = env.storage().instance().get(&ADMIN_KEY)
+            .unwrap_or_else(|| panic_with_error!(env, YieldError::NotInitialized));
+        admin
+    }
+
+    pub fn set_yield(
+        env: &Env,
+        token: Address,
+    ) {
+        let admin = Self::get_admin(&env);
+        admin.require_auth();
+
+        env.storage().instance().set(&INDEX_YIELD, &token);
+    }
+
+    fn get_yield(env: &Env) -> Address {
+        env.storage().instance().get(&INDEX_YIELD)
+            .unwrap_or_else(|| panic_with_error!(env, YieldError::NotInitialized))
+    }
+
+    pub fn set_usdc(
+        env: &Env,
+        usdc: Address,
+    ) {
+        let admin = Self::get_admin(&env);
+        admin.require_auth();
+
+        env.storage().instance().set(&INDEX_USDC, &usdc);
+    }
+
+    fn get_usdc(env: &Env) -> Address {
+        env.storage().instance().get(&INDEX_USDC)
+            .unwrap_or_else(|| panic_with_error!(env, YieldError::NotInitialized))
+    }
+
+    pub fn set_pct(env: &Env, pct: u32) {
+        let admin = Self::get_admin(env);
+        let token = Self::get_yield(env);
+        let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(env, &token);
+        token_client.set_pct_y(pct, &admin);
+    }
+
+    pub fn set_token(env: &Env, token: Address) {
+        let admin = Self::get_admin(env);
+        let token_y = Self::get_yield(env);
+        let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(env, &token_y);
+        token_client.set_token_y(&token, &admin);
+    }
+
+    pub fn set_strat(env: &Env, user: Address, amount: i128) {
+        let admin = Self::get_admin(env);
+        let token = Self::get_yield(env);
+        let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(env, &token);
+        token_client.set_strat_y(&user, &amount, &admin);
+    }
+
+    // Funcion para verificar strategy si esta vencida entonces cambia el status y mintea.
+    pub fn end_stkg(env: &Env, user: Address) {
+        let admin = Self::get_admin(env);
+        let token = Self::get_yield(env);
+        let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(env, &token);
+        let strategy = token_client.get_strat_y(&user, &admin).unwrap();
+        let now = env.ledger().timestamp();
+        if now < strategy.expires_at {
+            panic_with_error!(&env, YieldError::StrategyStillActive);
+        }
+        token_client.set_s_exp_y(&user, &admin);
+    }
+
+    pub fn get_apy(env: &Env, user: Address) -> i128 {
+        let admin = Self::get_admin(env);
+        let token = Self::get_yield(env);
+        let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(env, &token);
+        token_client.get_apy_y(&user, &admin)
+    }
+
+    pub fn accrue(env: Env, user: Address, amount: i128) {
+        let admin = Self::get_admin(&env);
+        let token = Self::get_yield(&env);
+        let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(&env, &token);
+        token_client.accrue_y(&user, &amount, &admin);
+    }
+
+    pub fn set_s_exp(env: Env, user: Address) {
+        let admin = Self::get_admin(&env);
+        let token = Self::get_yield(&env);
+        let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(&env, &token);
+        token_client.set_s_exp_y(&user, &admin);
+    }
+
+    pub fn set_s_cmp(env: Env, user: Address) {
+        let admin = Self::get_admin(&env);
+        let token = Self::get_yield(&env);
+        let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(&env, &token);
+        token_client.set_s_cmp_y(&user, &admin);
+    }
+
+    pub fn withdraw(env: Env, amount: i128, user: Address) {
+        let admin = Self::get_admin(&env);
+        let token = Self::get_yield(&env);
+        let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(&env, &token);
+        let _withdraw = token_client.withdraw_y(amount, &user, &admin);
+        let usdc = Self::get_usdc(&env);
+        let usdc_client: TokenClient<'_> = TokenClient::new(&env, &usdc);
+        usdc_client.transfer(&admin, &user, &amount);
+    }
+}
+/*
+proceso del backend que verifica la strategy, cuando la fecha supere expire_at cambiar su estado, calcular el rendimiento y mint los token de rendimiento
+metodo withdraw verifique el estatus de la strategy y si esta completada se puede retirar el monto de rendimiento
+get strategy
+expire_at
+minteo
+*/
