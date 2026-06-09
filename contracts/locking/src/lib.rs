@@ -1,12 +1,12 @@
 #![no_std]
 use soroban_sdk::token::TokenClient;
 use soroban_sdk::{contract, contracterror, contractimpl, contracttype, panic_with_error};
-use soroban_sdk::{Env, Address};
+use soroban_sdk::{Env, Address, Symbol};
 use soroban_sdk::{IntoVal, symbol_short};
 
 const ADMIN_KEY: &str = "ADMIN";
 const INDEX_YIELD: &str = "YIELD";
-const INDEX_USDC: &str = "USDC";
+const INDEX_ACTIVO: &str = "ACTIVO";
 
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,21 +61,21 @@ impl<'a> YieldDistributorClient<'a> {
         );
     }
 
-    fn set_token_y(&self, token: &Address, auth_source: &Address) {
+    fn set_token_y(&self, token_id: Symbol, token: &Address, auth_source: &Address) {
         auth_source.require_auth();
         self.env.invoke_contract::<()> (
             self.contract_id,
             &symbol_short!("set_token"),
-            (token,).into_val(self.env),
+            (token_id, token).into_val(self.env),
         );
     }
 
-    fn set_strat_y(&self, user: &Address, memo: &u64, amount: &i128, auth_source: &Address) {
+    fn set_strat_y(&self, user: &Address, memo: &u64, amount: &i128, token_id: Symbol, auth_source: &Address) {
         auth_source.require_auth();
         self.env.invoke_contract::<()> (
             self.contract_id,
             &symbol_short!("set_strat"),
-            (user, memo, amount).into_val(self.env),
+            (user, memo, amount, token_id).into_val(self.env),
         );
     }
 
@@ -179,18 +179,19 @@ impl LockingContract {
             .unwrap_or_else(|| panic_with_error!(env, YieldError::NotInitialized))
     }
 
-    pub fn set_usdc(
+    pub fn set_activo(
         env: &Env,
-        usdc: Address,
+        activo_id: Symbol,
+        activo: Address,
     ) {
         let admin = Self::get_admin(&env);
         admin.require_auth();
 
-        env.storage().instance().set(&INDEX_USDC, &usdc);
+        env.storage().instance().set(&(Symbol::new(env, INDEX_ACTIVO), activo_id), &activo);
     }
 
-    fn get_usdc(env: &Env) -> Address {
-        env.storage().instance().get(&INDEX_USDC)
+    fn get_activo(env: &Env, activo_id: Symbol) -> Address {
+        env.storage().instance().get(&(Symbol::new(env, INDEX_ACTIVO), activo_id))
             .unwrap_or_else(|| panic_with_error!(env, YieldError::NotInitialized))
     }
 
@@ -201,18 +202,18 @@ impl LockingContract {
         token_client.set_pct_y(pct, &admin);
     }
 
-    pub fn set_token(env: &Env, token: Address) {
+    pub fn set_token(env: &Env, token_id: Symbol, token: Address) {
         let admin = Self::get_admin(env);
         let token_y = Self::get_yield(env);
         let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(env, &token_y);
-        token_client.set_token_y(&token, &admin);
+        token_client.set_token_y(token_id, &token, &admin);
     }
 
-    pub fn set_strat(env: &Env, user: Address, memo: u64, amount: i128) {
+    pub fn set_strat(env: &Env, user: Address, memo: u64, amount: i128, token_id: Symbol) {
         let admin = Self::get_admin(env);
         let token = Self::get_yield(env);
         let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(env, &token);
-        token_client.set_strat_y(&user, &memo, &amount, &admin);
+        token_client.set_strat_y(&user, &memo, &amount, token_id, &admin);
     }
 
     // Funcion para verificar strategy si esta vencida entonces cambia el status y mintea.
@@ -256,14 +257,22 @@ impl LockingContract {
         token_client.set_s_cmp_y(&user, &memo, &admin);
     }
 
-    pub fn withdraw(env: Env, amount: i128, user: Address, memo: u64) {
+    pub fn withdraw(env: Env, amount: i128, user: Address, memo: u64, activo_id: Symbol) {
         let admin = Self::get_admin(&env);
+        admin.require_auth();
         let token = Self::get_yield(&env);
         let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(&env, &token);
         let _withdraw = token_client.withdraw_y(amount, &user, &memo, &admin);
-        let usdc = Self::get_usdc(&env);
-        let usdc_client: TokenClient<'_> = TokenClient::new(&env, &usdc);
-        usdc_client.transfer(&admin, &user, &amount);
+        let activo = Self::get_activo(&env, activo_id);
+        let activo_client: TokenClient<'_> = TokenClient::new(&env, &activo);
+        activo_client.transfer(&admin, &user, &amount);
+    }
+
+    pub fn get_strat(env: &Env, user: Address, memo: u64) -> Result<Strategy, YieldError> {
+        let admin = Self::get_admin(env);
+        let token = Self::get_yield(env);
+        let token_client: YieldDistributorClient<'_> = YieldDistributorClient::new(env, &token);
+        token_client.get_strat_y(&user, &memo, &admin)
     }
 
     pub fn get_all_strats(env: &Env, user: Address) -> soroban_sdk::Vec<Strategy> {
@@ -273,10 +282,3 @@ impl LockingContract {
         token_client.get_all_strats_y(&user, &admin)
     }
 }
-/*
-proceso del backend que verifica la strategy, cuando la fecha supere expire_at cambiar su estado, calcular el rendimiento y mint los token de rendimiento
-metodo withdraw verifique el estatus de la strategy y si esta completada se puede retirar el monto de rendimiento
-get strategy
-expire_at
-minteo
-*/
